@@ -1,0 +1,78 @@
+version: '3.8'
+
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+
+  prometheus:
+    image: prom/prometheus:latest
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./config/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.retention.time=30d'
+
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_DB: agent_observe
+      POSTGRES_USER: agent
+      POSTGRES_PASSWORD: agent_pass
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  ingestion:
+    build: ./services/ingestion
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+      - "8080:8080"
+    environment:
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      - redis
+
+  agent:
+    build: ./services/agent
+    environment:
+      REDIS_URL: redis://redis:6379
+      POSTGRES_URL: postgresql://agent:agent_pass@postgres:5432/agent_observe
+      PROMETHEUS_URL: http://prometheus:9090
+    depends_on:
+      - redis
+      - postgres
+      - prometheus
+
+  api:
+    build: ./services/api
+    ports:
+      - "8000:8000"
+    environment:
+      POSTGRES_URL: postgresql://agent:agent_pass@postgres:5432/agent_observe
+      PROMETHEUS_URL: http://prometheus:9090
+    depends_on:
+      - postgres
+      - prometheus
+
+  dashboard:
+    build: ./services/dashboard
+    ports:
+      - "3000:3000"
+    environment:
+      API_URL: http://api:8000
+    depends_on:
+      - api
+
+volumes:
+  redis_data:
+  prometheus_data:
+  postgres_data:
