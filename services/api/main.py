@@ -173,3 +173,16 @@ async def query_metrics(query: str):
         return response.json()
     except Exception as e:
         return {"error": str(e)}
+
+
+@app.get("/api/v1/insights")
+async def get_insights():
+    """Get learning insights and recommendations"""
+    import sys
+    sys.path.append('/app/../agent')
+    from learning import LongTermLearning
+    
+    db = SessionLocal()
+    learning = LongTermLearning(db)
+    
+    return learning.generate_insights_report()

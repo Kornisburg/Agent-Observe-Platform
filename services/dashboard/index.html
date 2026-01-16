@@ -67,6 +67,7 @@
             <div class="tab" onclick="showTab('approvals')">Approvals</div>
             <div class="tab" onclick="showTab('actions')">Actions</div>
             <div class="tab" onclick="showTab('incidents')">Incidents</div>
+            <div class="tab" onclick="showTab('insights')">Insights</div>
         </div>
         
         <div class="card" id="anomalies-tab">
@@ -96,6 +97,13 @@
                 <p style="color: #64748b;">Loading...</p>
             </div>
         </div>
+        
+        <div class="card" id="insights-tab" style="display: none;">
+            <h2>Learning Insights</h2>
+            <div class="list" id="insights-list">
+                <p style="color: #64748b;">Loading...</p>
+            </div>
+        </div>
     </div>
     
     <script>
@@ -111,6 +119,7 @@
             document.getElementById('approvals-tab').style.display = tab === 'approvals' ? 'block' : 'none';
             document.getElementById('actions-tab').style.display = tab === 'actions' ? 'block' : 'none';
             document.getElementById('incidents-tab').style.display = tab === 'incidents' ? 'block' : 'none';
+            document.getElementById('insights-tab').style.display = tab === 'insights' ? 'block' : 'none';
         }
         
         async function approveRequest(requestId) {
@@ -180,17 +189,19 @@
         
         async function loadData() {
             try {
-                const [anomaliesRes, incidentsRes, actionsRes, approvalsRes] = await Promise.all([
+                const [anomaliesRes, incidentsRes, actionsRes, approvalsRes, insightsRes] = await Promise.all([
                     fetch(`${API_URL}/api/v1/anomalies`),
                     fetch(`${API_URL}/api/v1/incidents`),
                     fetch(`${API_URL}/api/v1/actions/history`),
-                    fetch(`${API_URL}/api/v1/approvals/pending`)
+                    fetch(`${API_URL}/api/v1/approvals/pending`),
+                    fetch(`${API_URL}/api/v1/insights`)
                 ]);
                 
                 const anomalies = await anomaliesRes.json();
                 const incidents = await incidentsRes.json();
                 const actions = await actionsRes.json();
                 const approvals = await approvalsRes.json();
+                const insights = await insightsRes.json();
                 
                 const activeAnomalies = anomalies.filter(a => !a.resolved);
                 document.getElementById('anomaly-count').textContent = activeAnomalies.length;
@@ -279,6 +290,47 @@
                             ${!i.feedback ? `<button class="btn" onclick="submitFeedback('${i.id}')">Add Feedback</button>` : ''}
                         </div>
                     `).join('');
+                }
+                
+                // Insights
+                const insightsList = document.getElementById('insights-list');
+                if (insights.summary) {
+                    let html = `
+                        <div class="item success">
+                            <h3>Summary</h3>
+                            <div style="margin: 8px 0;">
+                                Total Incidents: ${insights.summary.total_incidents}<br>
+                                Unique Actions: ${insights.summary.unique_actions}<br>
+                                Recurring Patterns: ${insights.summary.recurring_patterns}<br>
+                                High Confidence Patterns: ${insights.summary.high_confidence_patterns}
+                            </div>
+                        </div>
+                    `;
+                    
+                    if (insights.action_effectiveness) {
+                        html += '<div class="item"><h3>Action Effectiveness</h3>';
+                        for (const [action, stats] of Object.entries(insights.action_effectiveness)) {
+                            const rate = (stats.success_rate * 100).toFixed(1);
+                            html += `<div style="margin: 8px 0;">
+                                <strong>${action}</strong>: ${rate}% success (${stats.total_executions} executions)
+                            </div>`;
+                        }
+                        html += '</div>';
+                    }
+                    
+                    if (insights.recommended_patterns && insights.recommended_patterns.length > 0) {
+                        html += '<div class="item"><h3>Recommended Patterns</h3>';
+                        insights.recommended_patterns.forEach(p => {
+                            html += `<div style="margin: 8px 0;">
+                                <strong>${p.recommended_action}</strong> for pattern (${p.occurrences} occurrences, ${(p.success_rate*100).toFixed(1)}% success)
+                            </div>`;
+                        });
+                        html += '</div>';
+                    }
+                    
+                    insightsList.innerHTML = html;
+                } else {
+                    insightsList.innerHTML = '<p style="color: #64748b;">No insights available yet</p>';
                 }
             } catch (error) {
                 console.error('Error loading data:', error);

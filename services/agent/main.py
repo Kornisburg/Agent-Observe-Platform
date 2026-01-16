@@ -12,6 +12,7 @@ from actions import ActionExecutor, ActionType
 from permissions import PermissionSystem
 from approval_workflow import ApprovalWorkflow
 from escalation import EscalationIntegration
+from learning import LongTermLearning
 
 redis_client = Redis.from_url(os.getenv("REDIS_URL", "redis://localhost:6379"), decode_responses=True)
 anomaly_detector = AnomalyDetector()
@@ -36,9 +37,19 @@ def process_telemetry():
     
     db = get_db()
     approval_workflow = ApprovalWorkflow(db)
+    learning_system = LongTermLearning(db)
+    
+    # Periodic learning update (every hour)
+    last_learning_update = datetime.utcnow()
+    learning_interval = timedelta(hours=1)
     
     while True:
         try:
+            # Periodic learning update
+            if datetime.utcnow() - last_learning_update > learning_interval:
+                learning_system.update_pattern_catalog()
+                last_learning_update = datetime.utcnow()
+            
             result = redis_client.brpop("telemetry:stream", timeout=1)
             
             if result:
@@ -104,6 +115,16 @@ def handle_anomaly(db, approval_workflow, anomaly: dict, service: str):
     
     similar_incidents = memory_system.find_similar_incidents(symptoms, limit=5)
     decision = reasoning_engine.analyze_anomaly(anomaly, similar_incidents)
+    
+    # Apply learning-based confidence boost
+    learning_system = LongTermLearning(db)
+    confidence_boost = learning_system.get_confidence_boost(decision['recommended_action'], symptoms)
+    adjusted_confidence = min(100, decision['confidence'] + confidence_boost)
+    
+    if confidence_boost != 0:
+        print(f"Confidence adjusted: {decision['confidence']}% -> {adjusted_confidence}% (learning boost: {confidence_boost:+.1f}%)")
+    
+    decision['confidence'] = adjusted_confidence
     
     print(f"Decision: {decision}")
     
