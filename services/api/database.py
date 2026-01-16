@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine, Column, String, Float, DateTime, JSON, Boolean
+from sqlalchemy import create_engine, Column, String, Float, DateTime, JSON, Boolean, Integer, Text
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 from datetime import datetime
@@ -34,6 +34,42 @@ class IncidentMemory(Base):
     outcome = Column(String)
     human_feedback = Column(String, nullable=True)
     confidence_at_decision = Column(Float)
+
+
+class ActionAuditLog(Base):
+    __tablename__ = 'action_audit_log'
+    
+    id = Column(String, primary_key=True)
+    timestamp = Column(DateTime, default=datetime.utcnow)
+    action_type = Column(String, nullable=False)
+    target_service = Column(String, nullable=False)
+    parameters = Column(JSON)
+    permission_level = Column(String, nullable=False)
+    confidence_score = Column(Float, nullable=False)
+    approved_by = Column(String, nullable=True)
+    execution_status = Column(String, nullable=False)
+    execution_result = Column(JSON)
+    monitoring_outcome = Column(String, nullable=True)
+    execution_time_seconds = Column(Float, nullable=True)
+    error_message = Column(Text, nullable=True)
+    rollback_performed = Column(Boolean, default=False)
+
+
+class ApprovalRequest(Base):
+    __tablename__ = 'approval_requests'
+    
+    id = Column(String, primary_key=True)
+    timestamp = Column(DateTime, default=datetime.utcnow)
+    action_type = Column(String, nullable=False)
+    target_service = Column(String, nullable=False)
+    parameters = Column(JSON)
+    confidence_score = Column(Float, nullable=False)
+    reasoning = Column(Text, nullable=False)
+    symptoms = Column(JSON)
+    status = Column(String, default='pending')  # pending, approved, denied, timeout
+    approved_by = Column(String, nullable=True)
+    response_timestamp = Column(DateTime, nullable=True)
+    timeout_at = Column(DateTime, nullable=False)
 
 
 def get_db():

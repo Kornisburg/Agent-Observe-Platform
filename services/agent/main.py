@@ -4,11 +4,14 @@ import time
 import uuid
 from datetime import datetime
 from redis import Redis
-from database import get_db, Anomaly, IncidentMemory
+from database import get_db, Anomaly, IncidentMemory, ActionAuditLog
 from anomaly_detector import AnomalyDetector, ErrorRateDetector, CascadeFailureDetector, PatternMatcher
 from reasoning_engine import ReasoningEngine
 from memory import ShortTermMemory
 from actions import ActionExecutor, ActionType
+from permissions import PermissionSystem
+from approval_workflow import ApprovalWorkflow
+from escalation import EscalationIntegration
 
 redis_client = Redis.from_url(os.getenv("REDIS_URL", "redis://localhost:6379"), decode_responses=True)
 anomaly_detector = AnomalyDetector()
@@ -21,6 +24,10 @@ pattern_matcher = PatternMatcher(memory_system)
 reasoning_engine = ReasoningEngine()
 action_executor = ActionExecutor(dry_run=os.getenv("DRY_RUN", "true").lower() == "true")
 
+# Phase 3 components
+permission_system = PermissionSystem()
+escalation = EscalationIntegration()
+
 
 def process_telemetry():
     print("Agent service started - processing telemetry stream")
@@ -28,6 +35,7 @@ def process_telemetry():
     print(f"Dry run mode: {action_executor.dry_run}")
     
     db = get_db()
+    approval_workflow = ApprovalWorkflow(db)
     
     while True:
         try:
@@ -59,8 +67,7 @@ def process_telemetry():
                         db.commit()
                         print(f"Anomaly detected: {anomaly}")
                         
-                        # Phase 2: Intelligent decision making
-                        handle_anomaly(db, anomaly, telemetry['source'])
+                        handle_anomaly(db, approval_workflow, anomaly, telemetry['source'])
                 
                 elif telemetry['type'] == 'log' and telemetry['severity'] in ['error', 'critical']:
                     error_rate_detector.add_error(telemetry['source'], datetime.fromisoformat(telemetry['timestamp']))
@@ -69,19 +76,25 @@ def process_telemetry():
                     spike = error_rate_detector.detect_spike(telemetry['source'])
                     if spike:
                         print(f"Error rate spike detected: {spike}")
-                        handle_error_spike(db, spike, telemetry['source'])
+                        handle_error_spike(db, approval_workflow, spike, telemetry['source'])
                     
                     cascade = cascade_detector.detect_cascade()
                     if cascade:
                         print(f"Cascade failure detected: {cascade}")
+                        escalation.send_incident_alert(
+                            str(uuid.uuid4()),
+                            ", ".join(cascade['affected_services']),
+                            "critical",
+                            f"Cascade failure across {cascade['service_count']} services"
+                        )
         
         except Exception as e:
             print(f"Error processing telemetry: {e}")
             time.sleep(1)
 
 
-def handle_anomaly(db, anomaly: dict, service: str):
-    """Handle detected anomaly with intelligent decision making"""
+def handle_anomaly(db, approval_workflow, anomaly: dict, service: str):
+    """Handle detected anomaly with Phase 3 permission system"""
     symptoms = {
         "type": "metric_anomaly",
         "metric": anomaly.get('metric_key'),
@@ -89,38 +102,89 @@ def handle_anomaly(db, anomaly: dict, service: str):
         "severity": anomaly.get('severity')
     }
     
-    # Check for known patterns
-    pattern_match = pattern_matcher.match_known_pattern(symptoms)
-    
-    # Find similar historical incidents
     similar_incidents = memory_system.find_similar_incidents(symptoms, limit=5)
-    
-    # Use reasoning engine to analyze
     decision = reasoning_engine.analyze_anomaly(anomaly, similar_incidents)
     
     print(f"Decision: {decision}")
     
-    # Execute action if confidence is high enough
-    if decision['confidence'] >= 90:
+    # Check permissions
+    permission_check = permission_system.check_permission(
+        decision['recommended_action'],
+        service,
+        decision['confidence']
+    )
+    
+    audit_id = str(uuid.uuid4())
+    
+    if permission_check['requires_approval']:
+        # Create approval request
+        request_id = approval_workflow.create_approval_request(
+            action=decision['recommended_action'],
+            target=service,
+            params={},
+            confidence=decision['confidence'],
+            reasoning=decision['reasoning'],
+            symptoms=symptoms
+        )
+        
+        escalation.send_approval_request(
+            request_id,
+            decision['recommended_action'],
+            service,
+            decision['confidence'],
+            decision['reasoning'],
+            symptoms
+        )
+        
+        # Log audit entry
+        audit_log = ActionAuditLog(
+            id=audit_id,
+            action_type=decision['recommended_action'],
+            target_service=service,
+            parameters={},
+            permission_level="L2",
+            confidence_score=decision['confidence'],
+            execution_status="pending_approval"
+        )
+        db.add(audit_log)
+        db.commit()
+        
+    elif permission_check['allowed']:
+        # Execute autonomous action
+        start_time = datetime.utcnow()
         action_type = ActionType(decision['recommended_action'])
         result = action_executor.execute(action_type, service, {})
+        execution_time = (datetime.utcnow() - start_time).total_seconds()
         
-        # Record incident in memory
+        # Record in permission system
+        permission_system.record_action(service, decision['recommended_action'], result.get('success'))
+        
+        # Log audit entry
+        audit_log = ActionAuditLog(
+            id=audit_id,
+            action_type=decision['recommended_action'],
+            target_service=service,
+            parameters={},
+            permission_level="L1",
+            confidence_score=decision['confidence'],
+            execution_status="success" if result.get('success') else "failure",
+            execution_result=result,
+            execution_time_seconds=execution_time,
+            error_message=result.get('error')
+        )
+        db.add(audit_log)
+        db.commit()
+        
+        # Record incident
         incident_id = str(uuid.uuid4())
         outcome = "success" if result.get('success') else "failure"
         
-        memory_system.store_incident(
-            incident_id=incident_id,
-            symptoms=symptoms,
-            outcome=outcome,
-            metadata={
-                "service": service,
-                "action": decision['recommended_action'],
-                "confidence": decision['confidence']
-            }
-        )
+        memory_system.store_incident(incident_id, symptoms, outcome, {
+            "service": service,
+            "action": decision['recommended_action'],
+            "confidence": decision['confidence']
+        })
         
-        # Store in long-term memory
         incident_record = IncidentMemory(
             id=incident_id,
             timestamp=datetime.utcnow(),
@@ -133,13 +197,16 @@ def handle_anomaly(db, anomaly: dict, service: str):
         db.add(incident_record)
         db.commit()
     else:
-        print(f"Confidence too low ({decision['confidence']}%), alerting human")
-        action_executor.execute(ActionType.ALERT_HUMAN, service, {
-            "message": f"Anomaly detected: {decision['reasoning']}"
-        })
+        print(f"Action blocked: {permission_check['reason']}")
+        escalation.send_incident_alert(
+            audit_id,
+            service,
+            anomaly.get('severity', 'warning'),
+            f"Action blocked: {permission_check['reason']}"
+        )
 
 
-def handle_error_spike(db, spike: dict, service: str):
+def handle_error_spike(db, approval_workflow, spike: dict, service: str):
     """Handle error rate spike"""
     symptoms = {
         "type": "error_spike",
@@ -149,12 +216,19 @@ def handle_error_spike(db, spike: dict, service: str):
     }
     
     similar_incidents = memory_system.find_similar_incidents(symptoms, limit=3)
-    
     decision = reasoning_engine.analyze_anomaly(spike, similar_incidents)
     
-    if decision['confidence'] >= 90:
+    permission_check = permission_system.check_permission(
+        decision['recommended_action'],
+        service,
+        decision['confidence']
+    )
+    
+    if permission_check['allowed']:
         action_type = ActionType(decision['recommended_action'])
         result = action_executor.execute(action_type, service, {})
+        
+        permission_system.record_action(service, decision['recommended_action'], result.get('success'))
         
         incident_id = str(uuid.uuid4())
         outcome = "success" if result.get('success') else "failure"
