@@ -19,15 +19,22 @@
         .anomaly-list { max-height: 400px; overflow-y: auto; }
         .anomaly-item { background: #334155; padding: 12px; margin-bottom: 8px; border-radius: 6px; border-left: 4px solid #ef4444; }
         .anomaly-item.warning { border-left-color: #f59e0b; }
+        .action-item { background: #1e3a5f; padding: 12px; margin-bottom: 8px; border-radius: 6px; border-left: 4px solid #3b82f6; }
+        .action-item.success { border-left-color: #10b981; }
+        .action-item.failure { border-left-color: #ef4444; }
         .timestamp { font-size: 12px; color: #94a3b8; }
         .service-tag { display: inline-block; background: #475569; padding: 4px 8px; border-radius: 4px; font-size: 12px; margin-right: 8px; }
+        .confidence-badge { display: inline-block; background: #3b82f6; padding: 4px 8px; border-radius: 4px; font-size: 12px; color: white; }
         .refresh-btn { background: #3b82f6; color: white; border: none; padding: 10px 20px; border-radius: 6px; cursor: pointer; margin-bottom: 20px; }
         .refresh-btn:hover { background: #2563eb; }
+        .tabs { display: flex; gap: 10px; margin-bottom: 20px; }
+        .tab { background: #334155; padding: 10px 20px; border-radius: 6px; cursor: pointer; }
+        .tab.active { background: #3b82f6; }
     </style>
 </head>
 <body>
     <div class="container">
-        <h1>🤖 Agent Observe Platform</h1>
+        <h1>🤖 Agent Observe Platform - Phase 2</h1>
         
         <button class="refresh-btn" onclick="loadData()">Refresh</button>
         
@@ -44,11 +51,35 @@
                 <h2>Total Incidents</h2>
                 <div class="stat" id="incident-count">0</div>
             </div>
+            <div class="card">
+                <h2>Actions Executed</h2>
+                <div class="stat" id="action-count">0</div>
+            </div>
         </div>
         
-        <div class="card">
+        <div class="tabs">
+            <div class="tab active" onclick="showTab('anomalies')">Anomalies</div>
+            <div class="tab" onclick="showTab('actions')">Actions</div>
+            <div class="tab" onclick="showTab('incidents')">Incidents</div>
+        </div>
+        
+        <div class="card" id="anomalies-tab">
             <h2>Recent Anomalies</h2>
             <div class="anomaly-list" id="anomaly-list">
+                <p style="color: #64748b;">Loading...</p>
+            </div>
+        </div>
+        
+        <div class="card" id="actions-tab" style="display: none;">
+            <h2>Action History</h2>
+            <div class="anomaly-list" id="action-list">
+                <p style="color: #64748b;">Loading...</p>
+            </div>
+        </div>
+        
+        <div class="card" id="incidents-tab" style="display: none;">
+            <h2>Incident Memory</h2>
+            <div class="anomaly-list" id="incident-list">
                 <p style="color: #64748b;">Loading...</p>
             </div>
         </div>
@@ -56,19 +87,36 @@
     
     <script>
         const API_URL = 'http://localhost:8000';
+        let currentTab = 'anomalies';
+        
+        function showTab(tab) {
+            currentTab = tab;
+            document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+            event.target.classList.add('active');
+            
+            document.getElementById('anomalies-tab').style.display = tab === 'anomalies' ? 'block' : 'none';
+            document.getElementById('actions-tab').style.display = tab === 'actions' ? 'block' : 'none';
+            document.getElementById('incidents-tab').style.display = tab === 'incidents' ? 'block' : 'none';
+        }
         
         async function loadData() {
             try {
-                const anomaliesRes = await fetch(`${API_URL}/api/v1/anomalies`);
-                const anomalies = await anomaliesRes.json();
+                const [anomaliesRes, incidentsRes, actionsRes] = await Promise.all([
+                    fetch(`${API_URL}/api/v1/anomalies`),
+                    fetch(`${API_URL}/api/v1/incidents`),
+                    fetch(`${API_URL}/api/v1/actions/history`)
+                ]);
                 
-                const incidentsRes = await fetch(`${API_URL}/api/v1/incidents`);
+                const anomalies = await anomaliesRes.json();
                 const incidents = await incidentsRes.json();
+                const actions = await actionsRes.json();
                 
                 const activeAnomalies = anomalies.filter(a => !a.resolved);
                 document.getElementById('anomaly-count').textContent = activeAnomalies.length;
                 document.getElementById('incident-count').textContent = incidents.length;
+                document.getElementById('action-count').textContent = actions.length;
                 
+                // Anomalies
                 const anomalyList = document.getElementById('anomaly-list');
                 if (anomalies.length === 0) {
                     anomalyList.innerHTML = '<p style="color: #64748b;">No anomalies detected</p>';
@@ -84,6 +132,44 @@
                                 Deviation: ${a.deviation.toFixed(2)}σ
                             </div>
                             <div class="timestamp">${new Date(a.timestamp).toLocaleString()}</div>
+                        </div>
+                    `).join('');
+                }
+                
+                // Actions
+                const actionList = document.getElementById('action-list');
+                if (actions.length === 0) {
+                    actionList.innerHTML = '<p style="color: #64748b;">No actions executed yet</p>';
+                } else {
+                    actionList.innerHTML = actions.map(a => `
+                        <div class="action-item ${a.outcome}">
+                            <div>
+                                <strong>${a.action}</strong>
+                                <span class="confidence-badge">${a.confidence}% confidence</span>
+                            </div>
+                            <div style="margin: 8px 0;">
+                                Outcome: ${a.outcome} | Symptoms: ${JSON.stringify(a.symptoms).substring(0, 100)}...
+                            </div>
+                            <div class="timestamp">${new Date(a.timestamp).toLocaleString()}</div>
+                        </div>
+                    `).join('');
+                }
+                
+                // Incidents
+                const incidentList = document.getElementById('incident-list');
+                if (incidents.length === 0) {
+                    incidentList.innerHTML = '<p style="color: #64748b;">No incidents recorded</p>';
+                } else {
+                    incidentList.innerHTML = incidents.map(i => `
+                        <div class="action-item">
+                            <div>
+                                <strong>${i.remediation_action || 'No action'}</strong>
+                                ${i.confidence ? `<span class="confidence-badge">${i.confidence}% confidence</span>` : ''}
+                            </div>
+                            <div style="margin: 8px 0;">
+                                Outcome: ${i.outcome} | Root cause: ${i.root_cause || 'Unknown'}
+                            </div>
+                            <div class="timestamp">${new Date(i.timestamp).toLocaleString()}</div>
                         </div>
                     `).join('');
                 }

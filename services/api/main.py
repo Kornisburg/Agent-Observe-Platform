@@ -59,6 +59,25 @@ async def get_incidents(limit: int = 50):
     } for i in incidents]
 
 
+@app.get("/api/v1/actions/history")
+async def get_action_history(limit: int = 50):
+    """Get action execution history"""
+    from database import IncidentMemory
+    db = SessionLocal()
+    actions = db.query(IncidentMemory).filter(
+        IncidentMemory.remediation_action.isnot(None)
+    ).order_by(desc(IncidentMemory.timestamp)).limit(limit).all()
+    
+    return [{
+        "id": a.id,
+        "timestamp": a.timestamp.isoformat(),
+        "action": a.remediation_action,
+        "symptoms": a.symptoms,
+        "outcome": a.outcome,
+        "confidence": a.confidence_at_decision
+    } for a in actions]
+
+
 @app.get("/api/v1/metrics/query")
 async def query_metrics(query: str):
     prometheus_url = os.getenv("PROMETHEUS_URL", "http://localhost:9090")

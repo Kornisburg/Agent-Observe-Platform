@@ -85,3 +85,85 @@ class ErrorRateDetector:
             }
         
         return None
+
+
+class CascadeFailureDetector:
+    def __init__(self, time_window_seconds: int = 60):
+        self.time_window = time_window_seconds
+        self.service_failures: Dict[str, List[datetime]] = defaultdict(list)
+    
+    def record_failure(self, service: str, timestamp: datetime):
+        self.service_failures[service].append(timestamp)
+        cutoff = datetime.utcnow() - timedelta(seconds=self.time_window * 2)
+        self.service_failures[service] = [ts for ts in self.service_failures[service] if ts > cutoff]
+    
+    def detect_cascade(self) -> Optional[Dict]:
+        """Detect if multiple services are failing in quick succession"""
+        now = datetime.utcnow()
+        cutoff = now - timedelta(seconds=self.time_window)
+        
+        recent_failing_services = []
+        for service, failures in self.service_failures.items():
+            recent_failures = [ts for ts in failures if ts > cutoff]
+            if len(recent_failures) >= 2:
+                recent_failing_services.append(service)
+        
+        if len(recent_failing_services) >= 3:
+            return {
+                "pattern": "cascade_failure",
+                "affected_services": recent_failing_services,
+                "service_count": len(recent_failing_services),
+                "time_window": self.time_window,
+                "severity": "critical"
+            }
+        
+        return None
+
+
+class PatternMatcher:
+    def __init__(self, memory_system):
+        self.memory = memory_system
+        self.known_patterns = {
+            "high_cpu_oom": {
+                "signature": ["cpu_usage > 90", "memory_usage > 85"],
+                "action": "scale_horizontal"
+            },
+            "connection_pool_exhausted": {
+                "signature": ["connection_errors", "response_time > 5s"],
+                "action": "restart_container"
+            },
+            "cache_miss_storm": {
+                "signature": ["cache_miss_rate > 80", "db_load > 2x"],
+                "action": "clear_cache"
+            }
+        }
+    
+    def match_known_pattern(self, symptoms: Dict) -> Optional[Dict]:
+        """Match symptoms against known issue signatures"""
+        for pattern_name, pattern_data in self.known_patterns.items():
+            if self._symptoms_match_signature(symptoms, pattern_data["signature"]):
+                return {
+                    "pattern_name": pattern_name,
+                    "recommended_action": pattern_data["action"],
+                    "confidence": 85,
+                    "source": "known_pattern"
+                }
+        
+        similar_incidents = self.memory.find_similar_incidents(symptoms, limit=3)
+        if similar_incidents:
+            successful_outcomes = [inc for inc in similar_incidents if inc.get('outcome') == 'success']
+            if successful_outcomes:
+                return {
+                    "pattern_name": "historical_match",
+                    "similar_incidents": len(similar_incidents),
+                    "confidence": 70,
+                    "source": "memory"
+                }
+        
+        return None
+    
+    def _symptoms_match_signature(self, symptoms: Dict, signature: List[str]) -> bool:
+        """Simple pattern matching logic"""
+        symptom_str = json.dumps(symptoms).lower()
+        matches = sum(1 for sig in signature if any(term in symptom_str for term in sig.lower().split()))
+        return matches >= len(signature) * 0.6
